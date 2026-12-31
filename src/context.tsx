@@ -406,11 +406,15 @@ export const Provider = ({ children }: any) => {
     });
 
     socket.on("myInfo", (user: UserType) => {
-      let attrs = state;
-      attrs.userInfo.balance = user.balance;
-      attrs.userInfo.userType = user.userType;
-      attrs.userInfo.userName = user.userName;
-      update(attrs);
+      setState((current) => ({
+        ...current,
+        userInfo: {
+          ...current.userInfo,
+          balance: user.balance,
+          userType: user.userType,
+          userName: user.userName,
+        },
+      }));
     });
 
     socket.on("history", (history: any) => {

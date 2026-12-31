@@ -44,7 +44,6 @@ const Bet = ({ index, add, setAdd }: BetProps) => {
 	const [gameType, setGameType] = React.useState<GameType>("manual");
 	const [betOpt, setBetOpt] = React.useState<BetOptType>("20");
 	const [showModal, setShowModal] = React.useState(false);
-	const [myBetAmount, setMyBetAmount] = React.useState(20);
 	const unlockGameAudio = () => {
 		void prepareGameAudio().catch((error) => {
 			console.error("Unable to enable game audio.", error);
@@ -227,10 +226,6 @@ const Bet = ({ index, add, setAdd }: BetProps) => {
 		}
 	}, [currentTarget, sbetted, state.sautoCashoutState, state.userInfo.s.target, cashOut, index, updateUserBetState])
 
-	useEffect(() => {
-		setMyBetAmount(betAmount);
-	},[betAmount])
-
 	return (
 		<div className="bet-control">
 			<div className="controls">
@@ -262,12 +257,22 @@ const Bet = ({ index, add, setAdd }: BetProps) => {
 								</div>
 								<div className="input">
 									{betState || betted ?
-										<input type="number" value={Number(myBetAmount)} readOnly ></input>
+										<input type="number" value={Number(betAmount)} readOnly ></input>
 										:
-										<input type="number" value={Number(myBetAmount)}
+										<input type="number" value={Number(betAmount)}
 											onChange={e => {
-												Number(e.target.value) > maxBet ? update({ ...state, userInfo: { ...state.userInfo, [`${index}`]: { betAmount: maxBet } } }) : Number(e.target.value) < 0 ? update({ ...state, userInfo: { ...state.userInfo, [`${index}`]: { betAmount: 0 } } }) :
-													update({ ...state, userInfo: { ...state.userInfo, [`${index}`]: { betAmount: Number(e.target.value) } } });
+												const amount = Number(e.target.value);
+												const normalizedAmount = amount > maxBet ? maxBet : amount < 0 ? 0 : amount;
+												update({
+													...state,
+													userInfo: {
+														...state.userInfo,
+														[index]: {
+															...state.userInfo[index],
+															betAmount: normalizedAmount,
+														},
+													},
+												});
 											}}></input>
 									}
 								</div>
