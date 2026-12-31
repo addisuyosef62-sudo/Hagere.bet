@@ -1,15 +1,23 @@
 require("dotenv").config({ path: ".env.local" });
 
 const http = require("http");
+const fs = require("fs");
+const path = require("path");
 const { spawn } = require("child_process");
 const { Server } = require("socket.io");
 const { createClient } = require("@supabase/supabase-js");
 
-const PORT = Number(process.env.GAME_SERVER_PORT || 4001);
-const FRONTEND_PORT = Number(process.env.PORT || 4000);
+const IS_PRODUCTION = process.env.NODE_ENV === "production";
+const PORT = Number(process.env.PORT || process.env.GAME_SERVER_PORT || 4001);
+const FRONTEND_PORT = Number(process.env.FRONTEND_PORT || 4000);
+const BUILD_DIRECTORY = path.join(__dirname, "build");
 const SUPABASE_URL = process.env.SUPABASE_URL || process.env.REACT_APP_SUPABASE_URL;
 const SUPABASE_ANON_KEY = process.env.SUPABASE_ANON_KEY || process.env.REACT_APP_SUPABASE_ANON_KEY;
 const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+if (IS_PRODUCTION && !fs.existsSync(path.join(BUILD_DIRECTORY, "index.html"))) {
+  throw new Error("Build the frontend before starting the production server.");
+}
 
 if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
   throw new Error("Set SUPABASE_URL and SUPABASE_ANON_KEY in the server environment.");
@@ -32,7 +40,86 @@ const supabaseAdmin = SUPABASE_SERVICE_ROLE_KEY
     })
   : null;
 
+const contentTypes = {
+  ".css": "text/css; charset=utf-8",
+  ".gif": "image/gif",
+  ".html": "text/html; charset=utf-8",
+  ".ico": "image/x-icon",
+  ".jpeg": "image/jpeg",
+  ".jpg": "image/jpeg",
+  ".js": "text/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".png": "image/png",
+  ".svg": "image/svg+xml",
+  ".unityweb": "application/octet-stream",
+  ".wasm": "application/wasm",
+  ".webmanifest": "application/manifest+json",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+};
+
+function serveFrontend(request, response, pathname) {
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    response.statusCode = 405;
+    response.end("Method not allowed");
+    return;
+  }
+
+  let decodedPath;
+  try {
+    decodedPath = decodeURIComponent(pathname);
+  } catch {
+    response.statusCode = 400;
+    response.end("Bad request");
+    return;
+  }
+
+  const filePath = path.resolve(BUILD_DIRECTORY, `.${decodedPath}`);
+  if (filePath !== BUILD_DIRECTORY && !filePath.startsWith(`${BUILD_DIRECTORY}${path.sep}`)) {
+    response.statusCode = 404;
+    response.end("Not found");
+    return;
+  }
+
+  const sendFile = (target) => {
+    response.setHeader("Content-Type", contentTypes[path.extname(target).toLowerCase()] || "application/octet-stream");
+    response.setHeader("Cache-Control", "no-cache");
+    if (request.method === "HEAD") {
+      response.end();
+      return;
+    }
+
+    const stream = fs.createReadStream(target);
+    stream.on("error", (error) => {
+      console.error("Unable to serve frontend asset.", error);
+      if (!response.headersSent) {
+        response.statusCode = 500;
+        response.end("Unable to serve asset");
+      }
+    });
+    stream.pipe(response);
+  };
+
+  fs.stat(filePath, (error, stats) => {
+    if (!error && stats.isFile()) {
+      sendFile(filePath);
+      return;
+    }
+
+    if (!path.extname(decodedPath)) {
+      sendFile(path.join(BUILD_DIRECTORY, "index.html"));
+      return;
+    }
+
+    response.statusCode = 404;
+    response.end("Not found");
+  });
+}
+
 const httpServer = http.createServer((request, response) => {
+  const pathname = new URL(request.url || "/", "http://localhost").pathname;
+  if (pathname.startsWith("/socket.io/")) return;
+
   response.setHeader("Access-Control-Allow-Origin", "*");
   response.setHeader("Access-Control-Allow-Headers", "Content-Type");
 
@@ -78,6 +165,11 @@ const httpServer = http.createServer((request, response) => {
         response.setHeader("Content-Type", "application/json");
         response.end(JSON.stringify({ status: false, message: "Unable to load top history." }));
       });
+    return;
+  }
+
+  if (IS_PRODUCTION && !pathname.startsWith("/api/")) {
+    serveFrontend(request, response, pathname);
     return;
   }
 
@@ -709,20 +801,23 @@ httpServer.listen(PORT, "0.0.0.0", () => {
   console.log(`Game server running at http://localhost:${PORT}`);
 });
 
-const frontend = spawn(
-  process.platform === "win32" ? "npx.cmd" : "npx",
-  ["react-app-rewired", "start"],
-  {
-    cwd: __dirname,
-    env: {
-      ...process.env,
-      PORT: String(FRONTEND_PORT),
-      REACT_APP_API_URL: `http://localhost:${PORT}`,
-      BROWSER: "none",
-    },
-    stdio: "inherit",
-  }
-);
+let frontend = null;
+if (!IS_PRODUCTION) {
+  frontend = spawn(
+    process.platform === "win32" ? "npx.cmd" : "npx",
+    ["react-app-rewired", "start"],
+    {
+      cwd: __dirname,
+      env: {
+        ...process.env,
+        PORT: String(FRONTEND_PORT),
+        REACT_APP_API_URL: `http://localhost:${PORT}`,
+        BROWSER: "none",
+      },
+      stdio: "inherit",
+    }
+  );
+}
 
 for (const signal of ["SIGINT", "SIGTERM"]) {
   process.on(signal, () => {

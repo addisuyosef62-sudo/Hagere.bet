@@ -87,6 +87,21 @@ New accounts may require email confirmation, depending on the Supabase Auth
 settings. Demo deposit requests remain pending until an administrator approves
 them; no real payment or payout provider is connected.
 
+## Render deployment
+
+Create a Blueprint from this repository using `render.yaml`. The service builds
+the React frontend and serves it from the same Node process as the API and
+Socket.IO game server.
+
+Set these Render environment variables when prompted:
+
+- `REACT_APP_SUPABASE_URL`
+- `REACT_APP_SUPABASE_ANON_KEY`
+- `SUPABASE_SERVICE_ROLE_KEY` (server-only secret)
+
+The frontend connects to the same Render service automatically. The free web
+service can sleep while idle and is intended for testing, not production use.
+
 ## 🎉 How to Play
 
 - Sign up or log in to your account.
