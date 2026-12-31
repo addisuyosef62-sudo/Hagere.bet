@@ -39,12 +39,12 @@ const AllData = ({ pre, setPre, allData }: AllDataProps) => {
                 </div>
             </div>
             <div className="cdk-virtual-scroll-viewport">
-                <div className="cdk-virtual-scroll-content-wrapper">
+                <div className="cdk-virtual-scroll-content-wrapper" aria-live="polite" aria-label="Live bets">
                     {allData?.map((user, key) => (
                         <div className={`bet-item ${user.cashouted ? "celebrated" : ""}`} key={key}>
                             <div className="user">
                                 <img className="avatar" src={defaultAvatar} alt="Player avatar" />
-                                <div className="username">{user.name?.slice(0, 1) + "***" + user.name?.slice(-1)}</div>
+                                <div className="username">{user.name}</div>
                             </div>
                             <div className="bet">
                                 {Number(user.betAmount).toFixed(2)}

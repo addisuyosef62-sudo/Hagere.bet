@@ -6,7 +6,7 @@ import Bet from "./bet";
 import Context from "../../context";
 
 export default function Main() {
-  const { bettingEnabled, cashoutsEnabled } = React.useContext(Context);
+  const { bettingEnabled, cashoutsEnabled, fairness } = React.useContext(Context);
   const [addBetPanel, setAddBetPanel] = React.useState(true);
   return (
     <div className="game-play">
@@ -24,6 +24,27 @@ export default function Main() {
         <div className="play-board-wrapper">
           <div className="stage-canvas">
             <Crash />
+            {(fairness.current || fairness.previous) && (
+              <details className="fairness-proof">
+                <summary>Provably fair</summary>
+                <p>{fairness.algorithm}</p>
+                {fairness.current && (
+                  <div>
+                    <strong>Current round commitment</strong>
+                    <small>Round {fairness.current.roundId} · maximum {fairness.current.maxMultiplier.toFixed(2)}x</small>
+                    <code>{fairness.current.serverSeedHash}</code>
+                  </div>
+                )}
+                {fairness.previous && (
+                  <div>
+                    <strong>Previous round proof</strong>
+                    <small>Round {fairness.previous.roundId} · crash {fairness.previous.crashPoint.toFixed(2)}x · maximum {fairness.previous.maxMultiplier.toFixed(2)}x</small>
+                    <code>Seed: {fairness.previous.serverSeed}</code>
+                    <code>Commit: {fairness.previous.serverSeedHash}</code>
+                  </div>
+                )}
+              </details>
+            )}
           </div>
           {/* <div className="dom-container">
             <div className="fun-mode">FUN MODE</div>

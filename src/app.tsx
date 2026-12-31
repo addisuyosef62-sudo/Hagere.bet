@@ -8,6 +8,7 @@ import propeller from "./assets/images/propeller.png";
 import Context from "./context";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import { login, logout, signup, socket } from "./context";
+import { supabase } from "./supabase";
 import "./components/auth.scss";
 import WalletPage from "./components/wallet";
 import AdminPage from "./components/admin";
@@ -35,6 +36,7 @@ function App() {
   const isWallet = renderedPath === "/wallet";
   const isAdmin = renderedPath.startsWith("/admin");
   const isInvite = renderedPath === "/invite";
+  const isCoupon = renderedPath === "/coupon";
 
   if (renderedPath === "/") {
     return <Navigate to="/login" replace />;
@@ -43,7 +45,7 @@ function App() {
   return (
     <div className={`main-container ${isAuth ? "auth-shell" : isGame ? "game-shell" : "site-shell"}`}>
       {isGame && <Header />}
-      {isAuth ? <AuthPage /> : isGame ? <GameView /> : isWallet ? <WalletPage /> : isAdmin ? <AdminPage /> : isInvite ? <InvitePage /> : <SitePage />}
+      {isAuth ? <AuthPage /> : isGame ? <GameView /> : isWallet ? <WalletPage /> : isAdmin ? <AdminPage /> : isInvite ? <InvitePage /> : isCoupon ? <CouponPage /> : <SitePage />}
       {!isAuth && !isAdmin && <FooterNavigation />}
     </div>
   );
@@ -99,7 +101,7 @@ function AuthPage() {
   const [message, setMessage] = React.useState("");
   const [submitting, setSubmitting] = React.useState(false);
   const requestedNext = new URLSearchParams(location.search).get("next");
-  const redirectTo = requestedNext === "/game" || requestedNext === "/wallet" ? requestedNext : "/home";
+  const redirectTo = requestedNext === "/game" || requestedNext === "/wallet" || requestedNext === "/coupon" ? requestedNext : "/home";
 
   const normalizePhone = (value: string) => {
     const trimmed = value.trim();
@@ -352,6 +354,10 @@ function SitePage() {
     );
   }
 
+  if (location.pathname === "/coupon") {
+    return <CouponPage />;
+  }
+
   if (location.pathname === "/transactions") {
     return (
       <main className="site-page transactions-page">
@@ -393,10 +399,10 @@ function SitePage() {
           </button>
         </div>
       </section>
-      <section className="home-promos" aria-label="Coming soon">
-        <button type="button" className="home-promo-card" disabled>
+      <section className="home-promos" aria-label="Rewards and promotions">
+        <button type="button" className="home-promo-card" onClick={() => navigate("/coupon")}>
           <img src={couponCodeImage} alt="" />
-          <span><strong>Coupon code</strong><small>Coming soon</small></span>
+          <span><strong>Coupon code</strong><small>Redeem a code</small></span>
         </button>
         <button type="button" className="home-promo-card" disabled>
           <img src={shamoCoinImage} alt="" />
@@ -411,6 +417,83 @@ function SitePage() {
         <Link to="/game"><strong>Game</strong><span>Open game</span></Link>
         <Link to="/profile"><strong>Profile</strong><span>Account and balance</span></Link>
         <Link to="/transactions"><strong>Transactions</strong><span>Deposits and bets</span></Link>
+      </section>
+    </main>
+  );
+}
+
+function CouponPage() {
+  const { state, update } = React.useContext(Context);
+  const [code, setCode] = React.useState("");
+  const [message, setMessage] = React.useState("");
+  const [submitting, setSubmitting] = React.useState(false);
+
+  const redeem = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!state.userInfo.userName) {
+      setMessage("Sign in before redeeming a coupon.");
+      return;
+    }
+
+    setSubmitting(true);
+    setMessage("");
+    try {
+      const { data, error } = await supabase.rpc("redeem_coupon", { p_code: code.trim() });
+      if (error) throw error;
+      if (!data?.success) {
+        setMessage(data?.message || "Unable to redeem this coupon.");
+        return;
+      }
+
+      const amount = Number(data.amount);
+      const balance = Number(data.balance);
+      if (!Number.isFinite(amount) || !Number.isFinite(balance)) {
+        throw new Error("The coupon response was invalid. Contact support before retrying.");
+      }
+      update({ userInfo: { ...state.userInfo, balance } });
+      setCode("");
+      setMessage(`ETB ${amount.toFixed(2)} was added to your balance.`);
+      socket.emit("getTransactions");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Unable to redeem this coupon.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <main className="site-page profile-page">
+      <section className="page-card coupon-card">
+        <span className="eyebrow">PLAYER REWARD</span>
+        <h1>Redeem a coupon</h1>
+        {state.userInfo.userName ? (
+          <>
+            <p>Enter your six-digit code. Each code can be used once per account while redemptions remain.</p>
+            <form className="coupon-form" onSubmit={redeem}>
+              <label htmlFor="coupon-code">Coupon code</label>
+              <input
+                id="coupon-code"
+                inputMode="numeric"
+                pattern="[0-9]{6}"
+                autoComplete="off"
+                maxLength={6}
+                value={code}
+                onChange={(event) => setCode(event.target.value.replace(/\D/g, "").slice(0, 6))}
+                placeholder="000000"
+                required
+              />
+              <button className="primary-action" disabled={submitting || code.length !== 6}>
+                {submitting ? "Redeeming..." : "Redeem code"}
+              </button>
+            </form>
+          </>
+        ) : (
+          <>
+            <p>Sign in to redeem a coupon to your player balance.</p>
+            <Link className="primary-action" to="/login?next=/coupon">Sign in</Link>
+          </>
+        )}
+        {message && <p className="coupon-message" role="status">{message}</p>}
       </section>
     </main>
   );

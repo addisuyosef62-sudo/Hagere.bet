@@ -1,11 +1,17 @@
 require("dotenv").config({ path: ".env.local" });
 
 const http = require("http");
+const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const { spawn } = require("child_process");
 const { Server } = require("socket.io");
 const { createClient } = require("@supabase/supabase-js");
+const {
+  calculateCrashPoint,
+  createServerSeed,
+  hashServerSeed,
+} = require("./server/game-fairness");
 
 const IS_PRODUCTION = process.env.NODE_ENV === "production";
 const PORT = Number(process.env.PORT || process.env.GAME_SERVER_PORT || 4001);
@@ -189,6 +195,11 @@ let gameState = "BET";
 let phaseStartedAt = Date.now();
 let activeRoundId = String(phaseStartedAt);
 let crashAt = 1;
+let roundNonce = 0;
+let activeServerSeed = "";
+let activeServerSeedHash = "";
+let roundCommitted = false;
+let latestFairnessProof = null;
 let phaseTimer;
 let previousHand = [];
 let gameSettings = {
@@ -241,8 +252,8 @@ function createUser(socketId) {
     userType: false,
     img: "",
     userName: "",
-    f: { auto: false, betted: false, pending: false, cashouted: false, cashAmount: 0, betAmount: 20, target: 2, betId: null },
-    s: { auto: false, betted: false, pending: false, cashouted: false, cashAmount: 0, betAmount: 20, target: 2, betId: null },
+    f: { auto: false, betted: false, pending: false, pendingAmount: 0, cashouted: false, cashAmount: 0, cashoutAt: null, betAmount: 20, target: 2, betId: null },
+    s: { auto: false, betted: false, pending: false, pendingAmount: 0, cashouted: false, cashAmount: 0, cashoutAt: null, betAmount: 20, target: 2, betId: null },
   };
 }
 
@@ -256,14 +267,6 @@ function publicUser(user) {
     f: { ...user.f },
     s: { ...user.s },
   };
-}
-
-function generateCrashPoint() {
-  const roll = Math.random();
-  if (roll < 0.08) return 1.01;
-  if (roll < 0.4) return Number((1.1 + Math.random() * 0.9).toFixed(2));
-  if (roll < 0.78) return Number((2 + Math.random() * 3).toFixed(2));
-  return Number((5 + Math.random() * 15).toFixed(2));
 }
 
 function liveMultiplier(elapsedSeconds) {
@@ -280,7 +283,7 @@ async function loadGameSettings() {
   gameSettings = {
     minBet: Number(data.min_bet),
     maxBet: Number(data.max_bet),
-    maxMultiplier: Number(data.max_multiplier),
+    maxMultiplier: 20,
     bettingEnabled: data.betting_enabled,
     cashoutsEnabled: data.cashouts_enabled,
   };
@@ -294,11 +297,11 @@ function liveBets() {
       const bet = user[side];
       if (!bet.betted && !bet.cashouted) continue;
       bets.push({
-        name: user.userName,
+        name: maskPlayerName(user.userName),
         betAmount: Number(bet.betAmount),
         cashOut: bet.cashouted ? Number(bet.cashAmount) : 0,
         cashouted: bet.cashouted,
-        target: Number(bet.target),
+        target: Number(bet.cashoutAt || bet.target),
         img: user.img,
         bot: false,
       });
@@ -307,8 +310,58 @@ function liveBets() {
   return bets;
 }
 
+function maskPlayerName(name) {
+  if (name.length <= 1) return "*";
+  return `${name[0]}***${name[name.length - 1]}`;
+}
+
+function livePlayersForAdmin() {
+  return Array.from(users.values())
+    .filter((user) => user.supabase && user.userName && !user.userType)
+    .map((user) => {
+      const bets = ["f", "s"]
+        .map((side) => {
+          const bet = user[side];
+          if (!bet.pending && !bet.betted && !bet.cashouted) return null;
+          return {
+            side,
+            amount: Number(bet.pending ? bet.pendingAmount : bet.betAmount),
+            status: bet.pending ? "Placing" : bet.cashouted ? "Cashed out" : "In round",
+            cashoutAt: bet.cashouted ? Number(bet.cashoutAt) : null,
+          };
+        })
+        .filter(Boolean);
+      return { userId: user.userId, name: user.userName, bets };
+    });
+}
+
+function fairnessState() {
+  return {
+    current: roundCommitted
+      ? {
+          roundId: activeRoundId,
+          nonce: roundNonce,
+          serverSeedHash: activeServerSeedHash,
+          maxMultiplier: gameSettings.maxMultiplier,
+        }
+      : null,
+    previous: latestFairnessProof,
+    algorithm: "sample = first 52 HMAC bits / 2^52; crash = min(max, max(1, floor(0.99 / (1 - sample) * 100) / 100)).",
+  };
+}
+
+function emitAdminLivePlayers() {
+  const players = livePlayersForAdmin();
+  for (const [socketId, user] of users) {
+    if (user.userType) {
+      io.to(socketId).emit("adminLivePlayers", players);
+    }
+  }
+}
+
 function emitLiveBets() {
   io.emit("bettedUserInfo", liveBets());
+  emitAdminLivePlayers();
 }
 
 function emitGameControls() {
@@ -329,14 +382,16 @@ function emitGame() {
     time: phaseStartedAt,
   });
   emitLiveBets();
+  io.emit("fairness", fairnessState());
   io.emit("history", history);
   io.emit("previousHand", previousHand);
 }
 
-function endRound() {
+async function endRound() {
   clearInterval(startPlayingPhase.liveTimer);
   previousHand = liveBets();
   gameState = "GAMEEND";
+  roundCommitted = false;
   phaseStartedAt = Date.now();
   if (crashAt >= 1.1) history.unshift(crashAt);
   else history.unshift(crashAt);
@@ -365,6 +420,33 @@ function endRound() {
     }
   }
 
+  const proof = {
+    roundId: activeRoundId,
+    nonce: roundNonce,
+    serverSeed: activeServerSeed,
+    serverSeedHash: activeServerSeedHash,
+    maxMultiplier: gameSettings.maxMultiplier,
+    crashPoint: crashAt,
+  };
+  if (supabaseAdmin) {
+    try {
+      const { error } = await supabaseAdmin
+        .from("game_rounds")
+        .update({
+          server_seed: proof.serverSeed,
+          crash_point: proof.crashPoint,
+          revealed_at: new Date().toISOString(),
+        })
+        .eq("round_id", proof.roundId)
+        .is("server_seed", null);
+      if (error) console.error("Unable to persist the revealed fairness proof:", error.message);
+    } catch (error) {
+      console.error("Unable to persist the revealed fairness proof:", error.message);
+    }
+  }
+  latestFairnessProof = proof;
+  activeServerSeed = "";
+
   io.emit("gameState", {
     currentNum: crashAt,
     currentSecondNum: 0,
@@ -373,6 +455,7 @@ function endRound() {
   });
   io.emit("history", history);
   io.emit("previousHand", previousHand);
+  io.emit("fairness", fairnessState());
   emitLiveBets();
 
   for (const [socketId, user] of users) {
@@ -387,9 +470,16 @@ function endRound() {
 }
 
 function startPlayingPhase() {
+  if (!roundCommitted || !activeServerSeed) {
+    gameState = "GAMEEND";
+    phaseStartedAt = Date.now();
+    io.emit("error", { message: "The next round is not ready. Please wait." });
+    phaseTimer = setTimeout(startBetPhase, 5000);
+    return;
+  }
   gameState = "PLAYING";
   phaseStartedAt = Date.now();
-  crashAt = Math.min(generateCrashPoint(), gameSettings.maxMultiplier);
+  crashAt = calculateCrashPoint(activeServerSeed, activeRoundId, gameSettings.maxMultiplier);
   emitGame();
 
   const estimatedSeconds = Math.log(crashAt) / Math.log(1.08);
@@ -410,17 +500,51 @@ function startPlayingPhase() {
 
 async function startBetPhase() {
   gameState = "BET";
-  phaseStartedAt = Date.now();
-  activeRoundId = String(phaseStartedAt);
+  roundCommitted = false;
   crashAt = 1;
   try {
     await loadGameSettings();
+    if (!supabaseAdmin) {
+      throw new Error("The fairness database is unavailable. Configure SUPABASE_SERVICE_ROLE_KEY.");
+    }
+    const { data: previousRound, error: previousRoundError } = await supabaseAdmin
+      .from("game_rounds")
+      .select("round_id, nonce, server_seed, server_seed_hash, max_multiplier, crash_point")
+      .not("server_seed", "is", null)
+      .order("revealed_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (previousRoundError) throw previousRoundError;
+    if (previousRound) {
+      latestFairnessProof = {
+        roundId: previousRound.round_id,
+        nonce: Number(previousRound.nonce),
+        serverSeed: previousRound.server_seed,
+        serverSeedHash: previousRound.server_seed_hash,
+        maxMultiplier: Number(previousRound.max_multiplier),
+        crashPoint: Number(previousRound.crash_point),
+      };
+    }
+
+    roundNonce += 1;
+    activeRoundId = crypto.randomUUID();
+    activeServerSeed = createServerSeed();
+    activeServerSeedHash = hashServerSeed(activeServerSeed);
+    const { error: commitError } = await supabaseAdmin.from("game_rounds").insert({
+      round_id: activeRoundId,
+      nonce: roundNonce,
+      server_seed_hash: activeServerSeedHash,
+      max_multiplier: gameSettings.maxMultiplier,
+    });
+    if (commitError) throw commitError;
+    roundCommitted = true;
   } catch (error) {
-    console.error("Unable to load game settings:", error.message);
-    io.emit("error", { message: "Game settings are unavailable. Please try again later." });
+    console.error("Unable to prepare a fair round:", error.message);
+    io.emit("error", { message: "The next round is unavailable. Please try again later." });
     phaseTimer = setTimeout(startBetPhase, 5000);
     return;
   }
+  phaseStartedAt = Date.now();
   emitGame();
   phaseTimer = setTimeout(startPlayingPhase, 5000);
 }
@@ -651,6 +775,16 @@ io.on("connection", (socket) => {
       GameState: gameState,
       time: phaseStartedAt,
     });
+    socket.emit("fairness", fairnessState());
+  });
+
+  socket.on("getAdminLivePlayers", () => {
+    const user = users.get(socket.id);
+    if (!user?.supabase || !user.userType) {
+      socket.emit("error", { message: "Administrator access required." });
+      return;
+    }
+    socket.emit("adminLivePlayers", livePlayersForAdmin());
   });
 
   socket.on("playBet", async (data) => {
@@ -676,6 +810,10 @@ io.on("connection", (socket) => {
       socket.emit("error", { index: side, message: "Bets are closed for this round" });
       return;
     }
+    if (!roundCommitted) {
+      socket.emit("error", { index: side, message: "This round is not ready for bets." });
+      return;
+    }
     if (!gameSettings.bettingEnabled) {
       socket.emit("error", { index: side, message: "Betting is currently disabled by the administrator." });
       return;
@@ -695,6 +833,7 @@ io.on("connection", (socket) => {
 
     const roundId = activeRoundId;
     bet.pending = true;
+    bet.pendingAmount = amount;
     try {
       const { data: result, error } = await user.supabase.rpc("submit_game_bet", {
         p_round_id: roundId,
@@ -711,15 +850,18 @@ io.on("connection", (socket) => {
         const { error: lossError } = await user.supabase.rpc("submit_game_loss", { p_bet_id: result.id });
         if (lossError) throw lossError;
         bet.pending = false;
+        bet.pendingAmount = 0;
         await refreshUser(user, socket);
         return;
       }
       bet.pending = false;
+      bet.pendingAmount = 0;
       bet.betted = true;
       bet.cashouted = false;
       bet.betAmount = amount;
       bet.target = Number.isFinite(target) ? target : 2;
       bet.cashAmount = 0;
+      bet.cashoutAt = null;
       bet.auto = Boolean(data.auto);
       bet.betId = result.id;
       user.balance = Number(result.balance);
@@ -729,6 +871,7 @@ io.on("connection", (socket) => {
       socket.emit("success", "Bet placed");
     } catch (error) {
       bet.pending = false;
+      bet.pendingAmount = 0;
       socket.emit("myInfo", publicUser(user));
       emitOperationError(socket, error, side);
     }
@@ -768,6 +911,7 @@ io.on("connection", (socket) => {
       bet.cashouted = true;
       bet.betted = false;
       bet.cashAmount = Number(result.payout);
+      bet.cashoutAt = cashOutAt;
       user.balance = Number(result.balance);
       bet.betId = null;
 

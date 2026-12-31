@@ -69,6 +69,21 @@ interface GameControls {
   maxMultiplier: number;
 }
 
+export interface FairnessProof {
+  roundId: string;
+  nonce: number;
+  serverSeed: string;
+  serverSeedHash: string;
+  maxMultiplier: number;
+  crashPoint: number;
+}
+
+interface FairnessState {
+  current: { roundId: string; nonce: number; serverSeedHash: string; maxMultiplier: number } | null;
+  previous: FairnessProof | null;
+  algorithm: string;
+}
+
 declare interface GameHistory {
   _id: number;
   betAmount: number;
@@ -117,6 +132,7 @@ interface ContextType extends GameBetLimit, GameControls, UserStatusType, GameSt
   bettedUsers: BettedUserType[];
   previousHand: BettedUserType[];
   history: number[];
+  fairness: FairnessState;
   rechargeState: boolean;
   myUnityContext: UnityContext | null;
   unityReadyToUnmount: boolean;
@@ -278,6 +294,11 @@ export const Provider = ({ children }: any) => {
   };
   const [previousHand, setPreviousHand] = React.useState<BettedUserType[]>([]);
   const [history, setHistory] = React.useState<number[]>([]);
+  const [fairness, setFairness] = React.useState<FairnessState>({
+    current: null,
+    previous: null,
+    algorithm: "",
+  });
   const [userBetState, setUserBetState] = React.useState<UserStatusType>({
     fbetState: false,
     fbetted: false,
@@ -429,6 +450,10 @@ export const Provider = ({ children }: any) => {
       setPreviousHand(previousHand);
     });
 
+    socket.on("fairness", (fairnessState: FairnessState) => {
+      setFairness(fairnessState);
+    });
+
     socket.on("finishGame", (user: UserType) => {
       let attrs = newState;
       let fauto = attrs.userInfo.f.auto;
@@ -558,6 +583,7 @@ export const Provider = ({ children }: any) => {
       socket.off("history");
       socket.off("gameState");
       socket.off("previousHand");
+      socket.off("fairness");
       socket.off("finishGame");
       socket.off("getBetLimits");
       socket.off("gameControls");
@@ -681,6 +707,7 @@ export const Provider = ({ children }: any) => {
         bettedUsers: [...bettedUsers],
         previousHand: [...previousHand],
         history: [...history],
+        fairness,
         setCurrentTarget,
         update,
         getMyBets,

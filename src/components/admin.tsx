@@ -43,9 +43,32 @@ interface PaymentMethod {
   sort_order: number;
 }
 
+interface Coupon {
+  code: string;
+  amount: number;
+  redemption_limit: number;
+  redemption_count: number;
+  created_at: string;
+}
+
+interface LivePlayerBet {
+  side: string;
+  amount: number;
+  status: string;
+  cashoutAt: number | null;
+}
+
+interface LivePlayer {
+  userId: string;
+  name: string;
+  bets: LivePlayerBet[];
+}
+
 const adminSections = [
   { path: "requests", label: "Wallet requests" },
+  { path: "live", label: "Live players" },
   { path: "game", label: "Game settings" },
+  { path: "coupons", label: "Coupons" },
   { path: "payments", label: "Payment methods" },
   { path: "users", label: "Users" },
 ] as const;
@@ -63,6 +86,11 @@ export default function AdminPage() {
   const location = useLocation();
   const [profiles, setProfiles] = React.useState<Profile[]>([]);
   const [requests, setRequests] = React.useState<WalletRequest[]>([]);
+  const [coupons, setCoupons] = React.useState<Coupon[]>([]);
+  const [livePlayers, setLivePlayers] = React.useState<LivePlayer[]>([]);
+  const [couponAmount, setCouponAmount] = React.useState("50");
+  const [couponRedemptionLimit, setCouponRedemptionLimit] = React.useState("1");
+  const [generatedCouponCode, setGeneratedCouponCode] = React.useState("");
   const [paymentMethods, setPaymentMethods] = React.useState<PaymentMethod[]>([]);
   const [editingPaymentMethodId, setEditingPaymentMethodId] = React.useState("");
   const [paymentMethodType, setPaymentMethodType] = React.useState<PaymentMethodType>("deposit");
@@ -88,21 +116,34 @@ export default function AdminPage() {
   const [loginPassword, setLoginPassword] = React.useState("");
 
   const refresh = React.useCallback(async () => {
-    const [profilesResult, requestsResult, settingsResult, paymentMethodsResult] = await Promise.all([
+    const [profilesResult, requestsResult, settingsResult, paymentMethodsResult, couponsResult] = await Promise.all([
       supabase.from("profiles").select("id, username, role, balance, created_at").order("created_at", { ascending: false }),
       supabase.from("wallet_transactions").select("id, user_id, type, amount, status, payment_method, receipt_reference, destination, created_at").in("type", ["deposit", "withdrawal"]).order("created_at", { ascending: false }).limit(200),
       supabase.from("game_settings").select("min_bet, max_bet, max_multiplier, betting_enabled, cashouts_enabled").eq("id", 1).single(),
       supabase.from("wallet_payment_methods").select("id, method_type, name, destination, instructions, enabled, sort_order").order("sort_order", { ascending: true }).order("name", { ascending: true }),
+      supabase.from("coupons").select("code, amount, redemption_limit, redemption_count, created_at").order("created_at", { ascending: false }).limit(100),
     ]);
     if (profilesResult.error) throw profilesResult.error;
     if (requestsResult.error) throw requestsResult.error;
     if (settingsResult.error) throw settingsResult.error;
     if (paymentMethodsResult.error) throw paymentMethodsResult.error;
+    if (couponsResult.error) throw couponsResult.error;
     setProfiles(profilesResult.data || []);
     setRequests(requestsResult.data || []);
     setSettings(settingsResult.data);
     setPaymentMethods((paymentMethodsResult.data || []) as PaymentMethod[]);
+    setCoupons((couponsResult.data || []) as Coupon[]);
   }, []);
+
+  React.useEffect(() => {
+    if (!state.userInfo.userType) return;
+    const onLivePlayers = (players: LivePlayer[]) => setLivePlayers(players);
+    socket.on("adminLivePlayers", onLivePlayers);
+    socket.emit("getAdminLivePlayers");
+    return () => {
+      socket.off("adminLivePlayers", onLivePlayers);
+    };
+  }, [state.userInfo.userType]);
 
   const syncGameSettings = () => new Promise<void>((resolve, reject) => {
     socket.emit("syncGameSettings", (result: { error?: string }) => {
@@ -198,6 +239,42 @@ export default function AdminPage() {
       });
       if (error) throw error;
     }, `Wallet request ${decision}d.`);
+
+  const createCoupon = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setBusy(true);
+    setMessage("");
+    setGeneratedCouponCode("");
+    try {
+      const { data, error } = await supabase.rpc("admin_create_coupon", {
+        p_amount: Number(couponAmount),
+        p_redemption_limit: Number(couponRedemptionLimit),
+      });
+      if (error) throw error;
+      const code = String(data?.code || "");
+      if (!/^\d{6}$/.test(code)) throw new Error("The server returned an invalid coupon code.");
+      setGeneratedCouponCode(code);
+      setCouponAmount("50");
+      setCouponRedemptionLimit("1");
+      setMessage(`Coupon created: ETB ${Number(data.amount).toFixed(2)} per account, up to ${data.redemption_limit} accounts.`);
+      await refresh().catch((error: unknown) => {
+        setMessage(`Coupon ${code} was created, but the list could not refresh: ${error instanceof Error ? error.message : "unknown error"}`);
+      });
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Unable to create the coupon.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const copyGeneratedCoupon = async () => {
+    try {
+      await navigator.clipboard.writeText(generatedCouponCode);
+      setMessage("Coupon code copied.");
+    } catch {
+      setMessage("Copy was unavailable. Select the code and copy it manually.");
+    }
+  };
 
   const submitAdminLogin = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -333,6 +410,28 @@ export default function AdminPage() {
           </section>
         )}
 
+        {activeSection.path === "live" && (
+          <section className="page-card admin-card">
+            <h2>Players online ({livePlayers.length})</h2>
+            <p className="admin-control-note">Updates live when players connect, place bets, cash out, or disconnect.</p>
+            {livePlayers.length === 0 ? <p>No signed-in players are online.</p> : livePlayers.map((player) => (
+              <article className="admin-request" key={player.userId}>
+                <div>
+                  <strong>{player.name}</strong>
+                  {player.bets.length === 0
+                    ? <span>Online · no bets this round</span>
+                    : player.bets.map((bet) => (
+                      <span key={bet.side}>
+                        {bet.side === "f" ? "Bet 1" : "Bet 2"} · ETB {bet.amount.toFixed(2)} · {bet.status}
+                        {bet.cashoutAt !== null ? ` at ${bet.cashoutAt.toFixed(2)}x` : ""}
+                      </span>
+                    ))}
+                </div>
+              </article>
+            ))}
+          </section>
+        )}
+
         {activeSection.path === "game" && (
           <>
             <section className="page-card admin-card">
@@ -343,14 +442,14 @@ export default function AdminPage() {
                   const { error } = await supabase.rpc("admin_update_game_settings", {
                     p_min_bet: Number(settings.min_bet),
                     p_max_bet: Number(settings.max_bet),
-                    p_max_multiplier: Number(settings.max_multiplier),
+                    p_max_multiplier: 20,
                   });
                   if (error) throw error;
                 }, "Game settings saved.");
               }}>
                 <label>Minimum bet<input type="number" min="0.01" step="0.01" value={settings.min_bet} onChange={(event) => setSettings({ ...settings, min_bet: Number(event.target.value) })} /></label>
                 <label>Maximum bet<input type="number" min="0.01" step="0.01" value={settings.max_bet} onChange={(event) => setSettings({ ...settings, max_bet: Number(event.target.value) })} /></label>
-                <label>Maximum multiplier<input type="number" min="1.01" step="0.01" value={settings.max_multiplier} onChange={(event) => setSettings({ ...settings, max_multiplier: Number(event.target.value) })} /></label>
+                <p className="admin-control-note">Crash outcomes are generated automatically and capped at 20x. The maximum cannot be changed by an operator.</p>
                 <button className="primary-action" disabled={busy}>Save settings</button>
               </form>
             </section>
@@ -389,6 +488,42 @@ export default function AdminPage() {
                 </p>
                 <button className="primary-action" disabled={busy}>Save availability</button>
               </form>
+            </section>
+          </>
+        )}
+
+        {activeSection.path === "coupons" && (
+          <>
+            <section className="page-card admin-card">
+              <h2>Create a coupon</h2>
+              <form className="admin-form" onSubmit={createCoupon}>
+                <label>Credit per account (ETB)
+                  <input type="number" min="1" max="100000" step="0.01" value={couponAmount} onChange={(event) => setCouponAmount(event.target.value)} required />
+                </label>
+                <label>Maximum unique accounts
+                  <input type="number" min="1" max="10000" step="1" value={couponRedemptionLimit} onChange={(event) => setCouponRedemptionLimit(event.target.value)} required />
+                </label>
+                <button className="primary-action" disabled={busy}>{busy ? "Creating..." : "Generate 6-digit code"}</button>
+              </form>
+              {generatedCouponCode && (
+                <div className="generated-coupon">
+                  <strong>{generatedCouponCode}</strong>
+                  <button type="button" className="secondary-action" onClick={() => void copyGeneratedCoupon()}>Copy code</button>
+                </div>
+              )}
+              <p className="admin-control-note">Each account can redeem a code once. Codes are limited to the number of accounts set above.</p>
+            </section>
+            <section className="page-card admin-card">
+              <h2>Created coupons ({coupons.length})</h2>
+              {coupons.length === 0 ? <p>No coupons created yet.</p> : coupons.map((coupon) => (
+                <article className="admin-request" key={coupon.code}>
+                  <div>
+                    <strong>{coupon.code} · ETB {Number(coupon.amount).toFixed(2)} per account</strong>
+                    <span>{coupon.redemption_count} / {coupon.redemption_limit} accounts credited</span>
+                    <small>{new Date(coupon.created_at).toLocaleString()}</small>
+                  </div>
+                </article>
+              ))}
             </section>
           </>
         )}

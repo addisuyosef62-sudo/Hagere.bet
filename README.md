@@ -89,6 +89,18 @@ submit a receipt reference for administrator review. Approved withdrawals are
 also processed manually; no payment gateway or automatic verification is
 connected.
 
+Administrators can generate six-digit coupons with a fixed ETB credit per
+account and a maximum number of unique redemptions. Each account can redeem a
+coupon once; failed code attempts are rate limited.
+
+Crash rounds use a generated 32-byte server seed. The SHA-256 commitment and
+20x maximum are published before bets open; after the round, the seed and crash
+result are revealed. The result is derived from HMAC-SHA256 of the server seed
+and round ID. Let `sample` be the first 52 HMAC bits divided by `2^52`; the
+uncapped result is `max(1, floor(0.99 / (1 - sample) * 100) / 100)`. The
+published 20x maximum is then applied. Operators cannot choose live crash
+points. Round proofs are retained for verification.
+
 ## Render deployment
 
 Create a Blueprint from this repository using `render.yaml`. The service builds
