@@ -426,7 +426,7 @@ export default function AdminPage() {
                   <input type="checkbox" checked={paymentMethodEnabled} onChange={(event) => setPaymentMethodEnabled(event.target.checked)} />
                   <span>Available to users</span>
                 </label>
-                <p className="admin-control-note">These are manual wallet instructions. No payment gateway or automatic payment verification is connected.</p>
+                <p className="admin-control-note">Users transfer funds outside the app. Verify deposit receipts and process approved payouts manually; no payment gateway or automatic verification is connected.</p>
                 <div className="admin-actions">
                   <button className="primary-action" disabled={busy}>{editingPaymentMethodId ? "Save changes" : "Add method"}</button>
                   {editingPaymentMethodId && <button type="button" className="secondary-action" onClick={clearPaymentMethodForm}>Cancel</button>}

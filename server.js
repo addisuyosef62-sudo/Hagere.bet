@@ -593,14 +593,14 @@ io.on("connection", (socket) => {
     }
     const amount = Number(payload.amount);
     try {
-      const { error } = await user.supabase.rpc("submit_demo_deposit", {
+      const { error } = await user.supabase.rpc("submit_wallet_deposit", {
         p_amount: amount,
         p_payment_method: String(payload.paymentMethod || ""),
         p_receipt_reference: String(payload.receiptReference || "").trim(),
       });
       if (error) throw error;
       socket.emit("depositComplete", { amount, status: "pending" });
-      socket.emit("success", "Demo deposit request submitted and pending admin review");
+      socket.emit("success", "Deposit request submitted and pending admin review");
       socket.emit("getTransactions");
     } catch (error) {
       emitOperationError(socket, error);
@@ -616,7 +616,7 @@ io.on("connection", (socket) => {
     }
     const amount = Number(payload.amount);
     try {
-      const { data: result, error } = await user.supabase.rpc("submit_demo_withdrawal", {
+      const { data: result, error } = await user.supabase.rpc("submit_wallet_withdrawal", {
         p_amount: amount,
         p_method: String(payload.method || ""),
         p_destination: String(payload.destination || "").trim(),
@@ -624,7 +624,7 @@ io.on("connection", (socket) => {
       if (error) throw error;
       await refreshUser(user, socket);
       socket.emit("withdrawalComplete", { amount, balance: Number(result.balance), status: "pending" });
-      socket.emit("success", "Demo withdrawal request recorded; no payout was made");
+      socket.emit("success", "Withdrawal request submitted for admin review; approved payouts are processed manually");
       socket.emit("getTransactions");
     } catch (error) {
       emitOperationError(socket, error);

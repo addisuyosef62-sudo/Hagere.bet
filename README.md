@@ -84,8 +84,10 @@ npm start
 ```
 
 New accounts may require email confirmation, depending on the Supabase Auth
-settings. Demo deposit requests remain pending until an administrator approves
-them; no real payment or payout provider is connected.
+settings. Wallet transfers are manual: users pay to the configured account and
+submit a receipt reference for administrator review. Approved withdrawals are
+also processed manually; no payment gateway or automatic verification is
+connected.
 
 ## Render deployment
 
