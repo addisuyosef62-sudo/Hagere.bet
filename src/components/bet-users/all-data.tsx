@@ -1,0 +1,66 @@
+import React from "react"
+import { BettedUserType } from "../../context";
+import defaultAvatar from "../../assets/images/avatar1.png";
+// import { useCrashContext } from "../Main/context";
+
+interface AllDataProps {
+    pre: boolean
+    setPre: React.Dispatch<React.SetStateAction<boolean>>
+    allData: BettedUserType[]
+}
+
+const AllData = ({ pre, setPre, allData }: AllDataProps) => {
+    // const [state] = useCrashContext();
+
+    return (
+        <>
+            <div>
+                <div className="all-bets-block">
+                    <div>
+                        <div className="uppercase">ALL BETS</div>
+                        <div>{allData.length}</div>
+                    </div>
+                    <button
+                        type="button"
+                        className={`previous-hand items-center flex justify-between ${pre ? "click" : ""}`}
+                        onClick={() => setPre(!pre)}
+                        aria-pressed={pre}
+                    >
+                        <div className="history-i"></div>
+                        <span className="ml-1 ">Previous hand</span>
+                    </button>
+                </div>
+                <div className="spacer"></div>
+                <div className="legend">
+                    <span className="user">User</span>
+                    <span className="bet">Bet, ETB</span>
+                    <span>X</span>
+                    <span className="cash-out">Cash out, ETB</span>
+                </div>
+            </div>
+            <div className="cdk-virtual-scroll-viewport">
+                <div className="cdk-virtual-scroll-content-wrapper">
+                    {allData?.map((user, key) => (
+                        <div className={`bet-item ${user.cashouted ? "celebrated" : ""}`} key={key}>
+                            <div className="user">
+                                <img className="avatar" src={defaultAvatar} alt="Player avatar" />
+                                <div className="username">{user.name?.slice(0, 1) + "***" + user.name?.slice(-1)}</div>
+                            </div>
+                            <div className="bet">
+                                {Number(user.betAmount).toFixed(2)}
+                            </div>
+                            {user.cashouted &&
+                                <div className="multiplier-block">
+                                    <div className="bubble">{Number(user.target).toFixed(2)}</div>
+                                </div>
+                            }
+                            <div className="cash-out">{Number(user.cashOut) > 0 ? Number(user.cashOut).toFixed(2) : ""}</div>
+                        </div>
+                    ))}
+                </div>
+            </div>
+        </>
+    )
+};
+
+export default AllData;
